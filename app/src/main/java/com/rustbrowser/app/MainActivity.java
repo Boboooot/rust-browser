@@ -9,6 +9,7 @@ import android.view.KeyEvent;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -20,13 +21,43 @@ import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 
-import org.json.JSONObject;
-
-import java.io.ByteArrayInputStream;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public class MainActivity extends Activity {
+    private static final String COSMETIC_JS =
+            "(function(){"
+            + "if(!window.RustAdblock)return;"
+            + "function applyCosmetic(){"
+            + "var cls={},ids={};"
+            + "var els=document.querySelectorAll('[class],[id]');"
+            + "for(var i=0;i<els.length;i++){"
+            + "var e=els[i];"
+            + "if(e.id)ids[e.id]=1;"
+            + "if(typeof e.className==='string'&&e.className){"
+            + "var parts=e.className.split(/\\s+/);"
+            + "for(var j=0;j<parts.length;j++){if(parts[j])cls[parts[j]]=1;}"
+            + "}"
+            + "}"
+            + "var css=window.RustAdblock.getCosmeticCss("
+            + "location.href,Object.keys(cls).join(','),Object.keys(ids).join(','));"
+            + "if(!css)return;"
+            + "var s=document.getElementById('rust-adblock-css');"
+            + "if(!s){s=document.createElement('style');s.id='rust-adblock-css';"
+            + "(document.head||document.documentElement).appendChild(s);}"
+            + "if(s.textContent!==css)s.textContent=css;"
+            + "}"
+            + "applyCosmetic();"
+            + "if(!window.__rustAdblockObs&&window.MutationObserver&&document.documentElement){"
+            + "window.__rustAdblockObs=true;"
+            + "var timer=null;"
+            + "new MutationObserver(function(){"
+            + "if(timer)return;"
+            + "timer=setTimeout(function(){timer=null;applyCosmetic();},150);"
+            + "}).observe(document.documentElement,{childList:true,subtree:true});"
+            + "}"
+            + "})();";
+
     private WebView webView;
     private EditText urlBar;
     private ProgressBar progressBar;
@@ -36,11 +67,24 @@ public class MainActivity extends Activity {
     private volatile String currentPageUrl = "";
     private final AtomicInteger blockedCount = new AtomicInteger(0);
 
+    private class RustBridge {
+        @JavascriptInterface
+        public String getCosmeticCss(String pageUrl, String classesCsv, String idsCsv) {
+            if (!adblockEnabled) {
+                return "";
+            }
+            return RustCore.getCosmeticCss(
+                    pageUrl != null ? pageUrl : "",
+                    classesCsv != null ? classesCsv : "",
+                    idsCsv != null ? idsCsv : ""
+            );
+        }
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
-        // Загружаем списки фильтров в фоне, чтобы интерфейс открывался мгновенно
         new Thread(RustCore::initAdblock).start();
 
         LinearLayout root = new LinearLayout(this);
@@ -93,12 +137,21 @@ public class MainActivity extends Activity {
         settings.setBuiltInZoomControls(true);
         settings.setDisplayZoomControls(false);
 
+        webView.addJavascriptInterface(new RustBridge(), "RustAdblock");
+
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public void onPageStarted(WebView view, String url, Bitmap favicon) {
                 currentPageUrl = url != null ? url : "";
                 blockedCount.set(0);
                 updateShieldButton(0);
+            }
+
+            @Override
+            public void onPageCommitVisible(WebView view, String url) {
+                if (adblockEnabled) {
+                    view.evaluateJavascript(COSMETIC_JS, null);
+                }
             }
 
             @Override
@@ -109,18 +162,15 @@ public class MainActivity extends Activity {
 
                 String reqUrl = request.getUrl().toString();
                 Map<String, String> headers = request.getRequestHeaders();
-                String referer = headers != null ? headers.get("Referer") : null;
-                String sourceUrl = (referer != null && !referer.isEmpty()) ? referer : currentPageUrl;
-                String accept = (headers != null && headers.get("Accept") != null) ? headers.get("Accept") : "";
+                String referer = getHeaderIgnoreCase(headers, "Referer");
+                String sourceUrl = !referer.isEmpty() ? referer : currentPageUrl;
+                String accept = getHeaderIgnoreCase(headers, "Accept");
+                String secFetchDest = getHeaderIgnoreCase(headers, "Sec-Fetch-Dest");
 
-                if (RustCore.isBlockedRequest(reqUrl, sourceUrl, accept)) {
+                if (RustCore.isBlockedRequest(reqUrl, sourceUrl, accept, secFetchDest)) {
                     int total = blockedCount.incrementAndGet();
                     runOnUiThread(() -> updateShieldButton(total));
-                    return new WebResourceResponse(
-                            "text/plain",
-                            "utf-8",
-                            new ByteArrayInputStream(new byte[0])
-                    );
+                    return new WebResourceResponse(null, null, null);
                 }
                 return super.shouldInterceptRequest(view, request);
             }
@@ -129,8 +179,8 @@ public class MainActivity extends Activity {
             public void onPageFinished(WebView view, String url) {
                 currentPageUrl = url != null ? url : "";
                 urlBar.setText(currentPageUrl);
-                if (adblockEnabled && !currentPageUrl.isEmpty()) {
-                    injectCosmeticCss(currentPageUrl);
+                if (adblockEnabled) {
+                    view.evaluateJavascript(COSMETIC_JS, null);
                 }
             }
         });
@@ -178,18 +228,16 @@ public class MainActivity extends Activity {
         webView.loadUrl(RustCore.normalizeUrl(""));
     }
 
-    private void injectCosmeticCss(String url) {
-        String css = RustCore.getCosmeticCss(url);
-        if (css == null || css.isEmpty()) {
-            return;
+    private static String getHeaderIgnoreCase(Map<String, String> headers, String name) {
+        if (headers == null) {
+            return "";
         }
-        String js = "(function(){"
-                + "var s=document.getElementById('rust-adblock-css');"
-                + "if(!s){s=document.createElement('style');s.id='rust-adblock-css';"
-                + "(document.head||document.documentElement).appendChild(s);}"
-                + "s.textContent=" + JSONObject.quote(css) + ";"
-                + "})();";
-        webView.evaluateJavascript(js, null);
+        for (Map.Entry<String, String> entry : headers.entrySet()) {
+            if (entry.getKey() != null && entry.getKey().equalsIgnoreCase(name)) {
+                return entry.getValue() != null ? entry.getValue() : "";
+            }
+        }
+        return "";
     }
 
     private void updateShieldButton(int count) {
@@ -232,4 +280,5 @@ public class MainActivity extends Activity {
             super.onBackPressed();
         }
     }
-}
+    }
+                                                    
