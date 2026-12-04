@@ -264,7 +264,6 @@ public class MainActivity extends Activity {
         mainContainer.setOrientation(LinearLayout.VERTICAL);
         mainContainer.setBackgroundColor(Color.parseColor("#070A12"));
 
-        // Верхняя стеклянная капсула адресной строки
         LinearLayout topGlassBar = new LinearLayout(this);
         topGlassBar.setOrientation(LinearLayout.HORIZONTAL);
         topGlassBar.setGravity(Gravity.CENTER_VERTICAL);
@@ -297,7 +296,6 @@ public class MainActivity extends Activity {
         topGlassBar.addView(urlBar);
         topGlassBar.addView(reloadBtn);
 
-        // Тонкая неоновая полоса прогресса
         progressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         progressBar.setMax(100);
         progressBar.setProgressTintList(ColorStateList.valueOf(Color.parseColor("#38BDF8")));
@@ -308,7 +306,6 @@ public class MainActivity extends Activity {
         progressBar.setLayoutParams(progParams);
         progressBar.setVisibility(View.INVISIBLE);
 
-        // Область веб-страницы
         webView = new WebView(this);
         webView.setBackgroundColor(Color.parseColor("#070A12"));
         webView.setLayoutParams(new LinearLayout.LayoutParams(
@@ -392,4 +389,8 @@ public class MainActivity extends Activity {
                     view.evaluateJavascript(COSMETIC_JS, null);
                 }
             }
-  
+        });
+
+        webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public void onProgressChan
