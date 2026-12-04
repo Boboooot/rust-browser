@@ -36,6 +36,19 @@ jobs:
           else
             cd rust-core
           fi
+
+          : > src/filters.txt
+          for url in \
+            "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/filters.txt" \
+            "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/privacy.txt" \
+            "https://raw.githubusercontent.com/uBlockOrigin/uAssets/master/filters/unbreak.txt" \
+            "https://easylist.to/easylist/easylist.txt" \
+            "https://easylist-downloads.adblockplus.org/advblock.txt"
+          do
+            curl -fsSL --retry 3 "$url" >> src/filters.txt || true
+            printf '\n' >> src/filters.txt
+          done
+
           cargo ndk -t arm64-v8a -t armeabi-v7a -o ../app/src/main/jniLibs build --release
 
       - name: Setup Gradle
