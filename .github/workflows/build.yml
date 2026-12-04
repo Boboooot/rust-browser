@@ -24,13 +24,18 @@ jobs:
           targets: aarch64-linux-android,armv7-linux-androideabi
 
       - name: Install cargo-ndk
-        uses: taiki-e/install-action@cargo-ndk
+        run: cargo install cargo-ndk --locked
 
       - name: Compile Rust core
-        working-directory: rust-core
-        env:
-          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
         run: |
+          export ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          if [ -d "Rust-browser/rust-core" ]; then
+            cd Rust-browser/rust-core
+          elif [ -d "rust-browser/rust-core" ]; then
+            cd rust-browser/rust-core
+          else
+            cd rust-core
+          fi
           cargo ndk -t arm64-v8a -t armeabi-v7a -o ../app/src/main/jniLibs build --release
 
       - name: Setup Gradle
@@ -39,11 +44,19 @@ jobs:
           gradle-version: 8.7
 
       - name: Build Debug APK
-        run: gradle assembleDebug
+        run: |
+          if [ -f "Rust-browser/settings.gradle" ]; then
+            cd Rust-browser
+          elif [ -f "rust-browser/settings.gradle" ]; then
+            cd rust-browser
+          fi
+          gradle assembleDebug
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/out/RustBrowser.apk"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
           name: RustBrowser-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: out/RustBrowser.apk
           
