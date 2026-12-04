@@ -59,4 +59,31 @@ jobs:
             '||connect.facebook.net^$third-party,important' \
             '||platform.twitter.com^$third-party,important' \
             '||widget.intercom.io^$third-party,important' \
-            
+            '||js.intercomcdn.com^$third-party,important' >> src/filters.txt
+
+          wc -l src/filters.txt
+
+          cargo ndk -t arm64-v8a -t armeabi-v7a -o ../app/src/main/jniLibs build --release
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+
+      - name: Build Debug APK
+        run: |
+          if [ -f "Rust-browser/settings.gradle" ]; then
+            cd Rust-browser
+          elif [ -f "rust-browser/settings.gradle" ]; then
+            cd rust-browser
+          fi
+          gradle assembleDebug
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/out/RustBrowser.apk"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: RustBrowser-APK
+          path: out/RustBrowser.apk
+          
