@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::sync::OnceLock;
 
 use adblock::lists::{FilterSet, ParseOptions};
@@ -9,17 +10,96 @@ use jni::JNIEnv;
 use url::Url;
 
 const FILTER_LISTS: &str = include_str!("filters.txt");
-static ENGINE: OnceLock<Engine> = OnceLock::new();
 
-fn get_engine() -> &'static Engine {
-    ENGINE.get_or_init(|| {
+// Базовые общие селекторы скрываются сразу до срабатывания скриптов проверки
+const COMMON_BAIT_SELECTORS: &[&str] = &[
+    ".ad-banner",
+    ".adsbox",
+    ".advert",
+    ".ad-container",
+    ".google-ad",
+    ".sponsored-content",
+    ".adsbygoogle",
+    ".doubleclick-ad",
+    ".banner-advertisement",
+    ".textAd",
+    ".ad-unit",
+    ".ad-wrapper",
+    ".ad-slot",
+    ".ads-container",
+    ".ad_box",
+    ".banner-ad",
+    ".pub_300x250",
+    ".pub_728x90",
+    ".text-ad",
+    "#ad-banner",
+    "#adsbox",
+    "#ad-container",
+    "#google-ad",
+    "#doubleclick-ad",
+];
+
+struct AdblockState {
+    engine: Engine,
+    generic_classes: HashSet<String>,
+    generic_ids: HashSet<String>,
+}
+
+static STATE: OnceLock<AdblockState> = OnceLock::new();
+
+fn is_simple_ident(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn get_state() -> &'static AdblockState {
+    STATE.get_or_init(|| {
         let mut filter_set = FilterSet::new(false);
         filter_set.add_filter_list(FILTER_LISTS, ParseOptions::default());
-        Engine::from_filter_set(filter_set, true)
+        let engine = Engine::from_filter_set(filter_set, true);
+
+        let mut generic_classes = HashSet::new();
+        let mut generic_ids = HashSet::new();
+
+        for line in FILTER_LISTS.lines() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("##") {
+                for part in rest.split(',') {
+                    let sel = part.trim();
+                    if let Some(cls) = sel.strip_prefix('.') {
+                        if is_simple_ident(cls) {
+                            generic_classes.insert(cls.to_string());
+                        }
+                    } else if let Some(id) = sel.strip_prefix('#') {
+                        if is_simple_ident(id) {
+                            generic_ids.insert(id.to_string());
+                        }
+                    }
+                }
+            }
+        }
+
+        AdblockState {
+            engine,
+            generic_classes,
+            generic_ids,
+        }
     })
 }
 
-fn guess_resource_type(raw_url: &str, accept: &str) -> &'static str {
+fn guess_resource_type(raw_url: &str, accept: &str, sec_fetch_dest: &str) -> &'static str {
+    match sec_fetch_dest.trim().to_ascii_lowercase().as_str() {
+        "script" => return "script",
+        "style" => return "stylesheet",
+        "image" => return "image",
+        "font" => return "font",
+        "video" | "audio" => return "media",
+        "iframe" | "frame" => return "subdocument",
+        "empty" => return "xmlhttprequest",
+        _ => {}
+    }
+
     let accept_lower = accept.to_ascii_lowercase();
     if accept_lower.contains("text/css") {
         return "stylesheet";
@@ -73,38 +153,80 @@ fn guess_resource_type(raw_url: &str, accept: &str) -> &'static str {
     }
 }
 
-fn check_blocked(raw_url: &str, source_url: &str, accept: &str) -> bool {
+fn check_blocked(raw_url: &str, source_url: &str, accept: &str, sec_fetch_dest: &str) -> bool {
+    let state = get_state();
     let src = if source_url.is_empty() {
-        raw_url
+        "https://example.invalid/"
     } else {
         source_url
     };
-    let req_type = guess_resource_type(raw_url, accept);
-    let Ok(request) = Request::new(raw_url, src, req_type) else {
-        return false;
-    };
-    get_engine().check_network_request(&request).matched
-}
 
-fn build_cosmetic_css(page_url: &str) -> String {
-    let Some(engine) = ENGINE.get() else {
-        return String::new();
-    };
-    let resources = engine.url_cosmetic_resources(page_url);
-    if resources.hide_selectors.is_empty() {
-        return String::new();
-    }
-    let mut css = String::new();
-    for sel in &resources.hide_selectors {
-        if !sel.is_empty()
-            && !sel.contains('{')
-            && !sel.contains('}')
-            && !sel.contains('\n')
-        {
-            css.push_str(sel);
-            css.push_str("{display:none!important}\n");
+    let req_type = guess_resource_type(raw_url, accept, sec_fetch_dest);
+    if let Ok(request) = Request::new(raw_url, src, req_type) {
+        if state.engine.check_network_request(&request).matched {
+            return true;
         }
     }
+
+    // Запросы через fetch() к скриптам или трекерам часто приходят как empty/other
+    if req_type == "xmlhttprequest" || req_type == "other" {
+        let fallback_type = if req_type == "other" {
+            "xmlhttprequest"
+        } else {
+            "script"
+        };
+        if let Ok(request) = Request::new(raw_url, src, fallback_type) {
+            if state.engine.check_network_request(&request).matched {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
+fn append_selector(css: &mut String, seen: &mut HashSet<String>, sel: &str) {
+    if !sel.is_empty()
+        && !sel.contains('{')
+        && !sel.contains('}')
+        && !sel.contains('\n')
+        && seen.insert(sel.to_string())
+    {
+        css.push_str(sel);
+        css.push_str("{display:none!important}\n");
+    }
+}
+
+fn build_cosmetic_css(page_url: &str, classes_csv: &str, ids_csv: &str) -> String {
+    let state = get_state();
+    let mut css = String::new();
+    let mut seen = HashSet::new();
+
+    for sel in COMMON_BAIT_SELECTORS {
+        append_selector(&mut css, &mut seen, sel);
+    }
+
+    for cls in classes_csv.split(',') {
+        let c = cls.trim();
+        if !c.is_empty() && state.generic_classes.contains(c) {
+            let sel = format!(".{c}");
+            append_selector(&mut css, &mut seen, &sel);
+        }
+    }
+
+    for id in ids_csv.split(',') {
+        let i = id.trim();
+        if !i.is_empty() && state.generic_ids.contains(i) {
+            let sel = format!("#{i}");
+            append_selector(&mut css, &mut seen, &sel);
+        }
+    }
+
+    let resources = state.engine.url_cosmetic_resources(page_url);
+    for sel in &resources.hide_selectors {
+        append_selector(&mut css, &mut seen, sel);
+    }
+
     css
 }
 
@@ -141,7 +263,7 @@ pub extern "system" fn Java_com_rustbrowser_app_RustCore_initAdblock<'local>(
     _env: JNIEnv<'local>,
     _class: JClass<'local>,
 ) {
-    let _ = get_engine();
+    let _ = get_state();
 }
 
 #[no_mangle]
@@ -164,12 +286,14 @@ pub extern "system" fn Java_com_rustbrowser_app_RustCore_isBlockedRequest<'local
     url_str: JString<'local>,
     source_url: JString<'local>,
     accept_header: JString<'local>,
+    sec_fetch_dest: JString<'local>,
 ) -> jboolean {
     let raw_url = read_jstring(&mut env, &url_str);
     let src = read_jstring(&mut env, &source_url);
     let accept = read_jstring(&mut env, &accept_header);
+    let dest = read_jstring(&mut env, &sec_fetch_dest);
 
-    if check_blocked(&raw_url, &src, &accept) {
+    if check_blocked(&raw_url, &src, &accept, &dest) {
         JNI_TRUE
     } else {
         JNI_FALSE
@@ -181,11 +305,15 @@ pub extern "system" fn Java_com_rustbrowser_app_RustCore_getCosmeticCss<'local>(
     mut env: JNIEnv<'local>,
     _class: JClass<'local>,
     page_url: JString<'local>,
+    classes_csv: JString<'local>,
+    ids_csv: JString<'local>,
 ) -> jstring {
     let url = read_jstring(&mut env, &page_url);
-    let css = build_cosmetic_css(&url);
+    let classes = read_jstring(&mut env, &classes_csv);
+    let ids = read_jstring(&mut env, &ids_csv);
+    let css = build_cosmetic_css(&url, &classes, &ids);
     env.new_string(css)
         .map(|s| s.into_raw())
         .unwrap_or(std::ptr::null_mut())
-    }
+            }
             
