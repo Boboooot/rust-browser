@@ -7,6 +7,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout code
@@ -59,7 +61,12 @@ jobs:
             '||connect.facebook.net^$third-party,important' \
             '||platform.twitter.com^$third-party,important' \
             '||widget.intercom.io^$third-party,important' \
-            '||js.intercomcdn.com^$third-party,important' >> src/filters.txt
+            '||js.intercomcdn.com^$third-party,important' \
+            '||youtube.com/pagead/$important' \
+            '||youtube.com/api/stats/ads$important' \
+            '||youtube.com/ptracking$important' \
+            '||youtube.com/get_midroll_$important' \
+            '||googleads.g.doubleclick.net^$important' >> src/filters.txt
 
           wc -l src/filters.txt
 
@@ -79,11 +86,25 @@ jobs:
           fi
           gradle assembleDebug
           mkdir -p "$GITHUB_WORKSPACE/out"
-          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/out/WOT-Browser.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/out/WOT.apk"
 
-      - name: Upload APK
+      - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: WOT-Browser-APK
-          path: out/WOT-Browser.apk
+          name: WOT-APK
+          path: out/WOT.apk
+
+      - name: Publish Latest Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest "$GITHUB_WORKSPACE/out/WOT.apk" --clobber
+            gh release edit latest --notes "Свежая сборка WOT Browser (UTC: $(date -u '+%Y-%m-%d %H:%M'))"
+          else
+            gh release create latest "$GITHUB_WORKSPACE/out/WOT.apk" \
+              --target "$GITHUB_SHA" \
+              --title "WOT Browser (Latest)" \
+              --notes "Свежая сборка WOT Browser (UTC: $(date -u '+%Y-%m-%d %H:%M'))"
+          fi
           
