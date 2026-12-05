@@ -1,4 +1,4 @@
-name: Build Rust Browser APK
+name: Build WOT Browser APK
 
 on:
   push:
@@ -79,11 +79,11 @@ jobs:
           fi
           gradle assembleDebug
           mkdir -p "$GITHUB_WORKSPACE/out"
-          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/out/RustBrowser.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/out/WOT-Browser.apk"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: RustBrowser-APK
-          path: out/RustBrowser.apk
+          name: WOT-Browser-APK
+          path: out/WOT-Browser.apk
           
