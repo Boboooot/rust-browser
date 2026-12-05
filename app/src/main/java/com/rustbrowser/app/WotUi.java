@@ -59,7 +59,7 @@ public class WotUi {
         Button b = new Button(c);
         b.setText(t); b.setTextColor(Color.WHITE); b.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp); b.setAllCaps(false);
         b.setMinWidth(0); b.setMinimumWidth(0); b.setMinHeight(0); b.setMinimumHeight(0);
-        b.setBackgroundColor(0); b.setPadding(dp(c, 4), dp(8), dp(c, 4), dp(8));
+        b.setBackgroundColor(0); b.setPadding(dp(c, 4), dp(c, 8), dp(c, 4), dp(c, 8));
         b.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1f));
         return b;
     }
